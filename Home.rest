@@ -1,5 +1,5 @@
 ================================================================================================
-Strategy for sharing code between geany tagmanager and universal-ctags
+Study for sharing code between geany tagmanager and universal-ctags
 ================================================================================================
 
 :Author: Masatake YAMATO <yamato@redhat.com>
@@ -31,59 +31,241 @@ So sharing parsers related code is reasonable.
 
 ...
 
+Source code management
+========================================================
+
+We have to introduce common-parsers repository.
 
 
-Parsers only in u-ctags
-================================================
-Ada
-Ant
-Asp
-Awk
-Basic
-Clojure
-DosBatch
-Eiffel
-Falcon
-Flex
-Lisp
-MatLab
-OCaml
-REXX
-Scheme
-SLang
-SML
-SystemVerilog
-Tex
-Vera
-VHDL
-Vim
-WindRes
-YACC
+Abstraction layer
+========================================================
 
-Parsers only in geany
-================================================
-Abaqus
-Abc
-ActionScript
-Asciidoc
-Conf
-Diff
-Docbook
-F77
-Ferite
-FreeBasic
-GLSL
-Haskell
-Haxe
-LaTeX
-Literate Haskell
-Markdown
-Matlab
-NSIS
-R
-Txt2tags
-Vala
-Vhdl
+Parser data structure
+--------------------------------------------------------
+
+`parserDefinition` is the data structure. Using the same
+name in both code. However, u-ctags's one is extended and
+is super-set of geany's one.
+
+We have to redefine `parserDefinition` as a common data
+structure. In u-ctags, it must be extended like::
+
+  struct uctagsParserDefinition {
+  	parserDefinition parent;
+	...
+  };
+
+
+Interface for invoking a parser
+--------------------------------------------------------
+The interface for entry points of each parer is the same
+between u-ctags and geany.
+
+geany calls a parser very directly like in tagmanager/src/tm_source_file.c::
+
+  LanguageTable [source_file->lang]->parser ();
+
+It seems that createTagsForFile function in tagmanager/ctags/parse.c
+is not used.
+
+parser method doesn't take no argument but it is better to
+take the parser itself as an argument for flexibility::
+
+    LanguageTable [source_file->lang]->parser (*LanguageTable [source_file->lang]);
+
+How input is given to a parser
+--------------------------------------------------------
+See read.h.
+
+Though geany utilizes mio as a abstract input layer,
+the input interface for parsers are the same as u-ctags.
+
+u-ctags introduced some extra functions in read.h but they
+are for supporting etags TAGS format in xcmd. It is nothing
+to do with the input interface for parsers.
+
+Currently input functions don't take an argument specifying
+input stream.
+
+How to write a tag from a parser
+--------------------------------------------------------
+
+Both u-ctags and geany have the same interface between
+parser and output layer; a tags is passed to ``makeTagEntry``.
+
+Currently makeTagEntry just takes one argument, ``TagEntryInfo``,
+and doesn't take the output stream or context.
+
+geany introduced output abstraction with a function pointer
+named ``TagEntryFunction``. ``makeTagEntry`` calls the
+real output function via the pointer. However it is hidden by
+``makeTagEntry``. So we have to just look at ``makeTagEntry`` here.
+
+The biggest issue here is about kinds. To keep raw information of
+input u-ctags encourages that a parse defines its own kinds suitable
+for the target language of the parser. In other hand geany allows a
+parser to use language-common kind sets.  geany may use the kind sets
+as base for handling multiple languages in the same way.
+
+A layer translating u-ctags kinds to geanys' language-common kind sets
+is needed. I named it ``flarvor``.
+
+Currently a parser chooses a kind letter and name for a tag which the
+parser picks from input stream. This is the bad idea. The choice
+is too early. Typical code::
+
+    typedef struct sTagEntryInfo {
+    ...
+    	const char *kindName;	/* kind of tag */
+    	char	kind;		/* single character representation of kind */
+
+	
+    static void makeBetaTag (const char* const name, const betaKind kind)
+    {
+	    if (BetaKinds [kind].enabled)
+	    {
+		    tagEntryInfo e;
+		    initTagEntry (&e, name);
+		    e.kindName = BetaKinds [kind].name;
+		    e.kind     = BetaKinds [kind].letter;
+		    makeTagEntry (&e);
+	    }
+    }
+
+
+To introduce ``flarvor``, following modification is needed::
+
+    typedef struct sKindOption {
+    	...
+    } kindOption;
+  
+    typedef struct sTagEntryInfo {
+    ...
+    	const kindOption* kindOption;
+	
+    static void makeBetaTag (const char* const name, const betaKind kind)
+    {
+	    if (BetaKinds [kind].enabled)
+	    {
+		    tagEntryInfo e;
+		    initTagEntry (&e, name);
+		    e.kindOption = &(BetaKinds [kind]);
+		    makeTagEntry (&e);
+	    }
+    }
+	
+
+Now ``makeBetaTag`` can receive the ``kindOption`` for a tag.
+Next let's add ``flarvor*`` slots to ``kindOption``::
+
+    typedef struct sKindOption {
+	boolean enabled;			/* are tags for kind enabled? */
+	const int letter;			/* kind letter */
+	const char* name;			/* kind name */
+	const char* const description;	/* displayed in --help output */
+	int flarvorLetter; /* Initialized with \0 */
+	char* flavourName; /* Initialized with NULL */
+    } kindOption;
+  
+Lower output layer behind ``makeTagEntry`` refers ``flarvorLetter``
+and ``flavourName`` if they are not 0.
+
+Upper layers of parsers have a response to initialize the flavour
+fields before running a parser.  The performance penalty of
+introducing flavour is small.
+    
+Comparison in supported parsers
+========================================================
+
+* Parsers only in u-ctags
+
+  - Ada
+  - Ant
+  - Asp
+  - Awk
+  - Basic
+  - Clojure
+  - DosBatch
+  - Eiffel
+  - Falcon
+  - Flex
+  - Lisp
+  - MatLab(1)
+  - OCaml
+  - REXX
+  - Scheme
+  - SLang
+  - SML
+  - SystemVerilog
+  - Tex(3)
+  - Vera
+  - VHDL(2)
+  - Vim
+  - WindRes
+  - YACC
+
+* Parsers only in geany
+
+  - Abaqus
+  - Abc
+  - ActionScript
+  - Asciidoc
+  - Conf
+  - Diff
+  - Docbook
+  - F77(4)
+  - Ferite
+  - FreeBasic
+  - GLSL
+  - Haskell
+  - Haxe
+  - LaTeX(3)
+  - Literate Haskell
+  - Markdown
+  - Matlab(1)
+  - NSIS
+  - R
+  - Txt2tags
+  - Vala
+  - Vhdl(2)
+
+Analysis
+---------------------------------------------------
+
+u-ctags side
+...................................................
+
+We want ctags to be able to use all parsers only available
+in geany as far as
+
+* test cases are available, and
+* kind definitions are specialized for each language.
+
+Geany side
+...................................................
+
+TBW
+
+Misc
+...................................................
+
+Both have each own parser for the same language, Matlab/MatLab(1).
+u-ctags's one is regex based parser. geany's one is a crated parser.
+u-ctags's one tags only functions. geany's one tags functions and structures.
+u-ctags's one has a table for 2 gram, which is used in automatic parser
+guessing. This table can be portable between two. Maybe geany's one
+is better.
+
+Both have each own parser for the same language, VHDL/Vhdl(2).
+A maintainer for the language is in u-ctags organization so
+we should use u-ctags's one. The maintainer can merge the both
+into one.
+
+Though the name is different, TeX and LaTeX parsers may target
+the same language(3). u-ctags's one is much larger. geany's one
+considers extra extensions ".sty" and ".idx".
+
+F77 parser is special version of Fortran parser(4).
 
 References
 ================================================
